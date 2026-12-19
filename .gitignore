@@ -1,0 +1,9 @@
+.obsidian/
+.trash/
+data.json
+data.json.*
+.env
+.env.*
+node_modules/
+*.log
+.DS_Store

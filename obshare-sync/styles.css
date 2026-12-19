@@ -1,0 +1,47 @@
+.svg-icon.obshare-sync-icon {
+  display: inline-block;
+  flex: none;
+  inline-size: 1.08em;
+  block-size: 1.08em;
+  margin-inline-end: var(--size-4-2);
+  vertical-align: -0.17em;
+  stroke: currentColor;
+  stroke-width: var(--icon-stroke, 1.8);
+  pointer-events: none;
+}
+
+button.obshare-sync-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--size-4-1);
+  height: auto;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+}
+
+button.obshare-sync-status:not(:disabled):hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+button.obshare-sync-status:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 1px;
+}
+
+button .svg-icon.obshare-sync-icon {
+  margin-inline-end: var(--size-4-1);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .obshare-sync-status[data-state="syncing"] .obshare-sync-icon {
+    animation: obshare-sync-turn 1.4s linear infinite;
+  }
+}
+
+@keyframes obshare-sync-turn {
+  to { transform: rotate(360deg); }
+}

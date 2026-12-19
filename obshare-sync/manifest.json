@@ -1,0 +1,9 @@
+{
+  "id": "obshare-sync",
+  "name": "ObShare Sync",
+  "version": "0.1.1",
+  "minAppVersion": "1.11.4",
+  "description": "逐篇绑定飞书云文档，在 Markdown 代码块与本地笔记之间双向同步。",
+  "author": "ObShare (xigua) / 本地同步版",
+  "isDesktopOnly": true
+}
