@@ -17,7 +17,6 @@ let active = false;
 
 async function run(app, requestUrl, id, report) {
   const { vault, workspace } = app;
-  const client = app.plugins.plugins.obshare?.feishuClient;
   const filename = "ObShare-editor-check-" + randomUUID() + ".md";
   const log = () => fs.writeFileSync(report.log, JSON.stringify(report, null, 2), { mode: 0o600 });
   const step = name => { report.phase = name; log(); };
@@ -83,7 +82,8 @@ async function run(app, requestUrl, id, report) {
   try {
     step("检查真实编辑器环境");
     check(workspace.layoutReady && vault.getName() === "Obsidian Vault" && typeof vault.process === "function", "未连接到目标库");
-    check(client?.baseUrl === "https://open.feishu.cn/open-apis" && typeof requestUrl === "function" && /^[A-Za-z0-9]+$/.test(id), "飞书客户端不可用");
+    const client = app.plugins.plugins["obshare-sync"]?.client();
+    check(typeof client?.getAccessToken === "function" && typeof requestUrl === "function" && /^[a-zA-Z0-9]+$/.test(id), "飞书客户端不可用");
     const host = { Plugin: class {}, PluginSettingTab: class {}, Modal: class {}, requestUrl: send };
     // 编辑器、计时器与网络回调在同一渲染进程上下文中执行。
     const entry = path.join(__dirname, "obshare-sync/main.js");

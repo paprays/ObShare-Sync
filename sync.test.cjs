@@ -35,7 +35,6 @@ function setup(local, cloud = null) {
   const backupData = ctx.backupData = new Map();
   const api = {
     getAllTags: cache => cache.tags || [],
-    arrayBufferToBase64: data => Buffer.from(data).toString("base64"),
     getIcon(name) {
       return name === ctx.missingIcon ? null : { name, classList: { add() {} }, setAttribute() {} };
     },
@@ -74,7 +73,7 @@ function setup(local, cloud = null) {
       setName(name) { this.name = name; return this; }
       setDesc() { return this; }
       addToggle(fn) { fn({ setValue: () => ({ onChange: f => ctx.toggle = f }) }); return this; }
-      addText(fn) { fn({ setValue: () => ({ onChange: f => ctx.setAppId = f }), setPlaceholder: () => ({ onChange: f => ctx.input = f }) }); return this; }
+      addText(fn) { fn({ setValue: () => ({ onChange: f => { if(this.name==="分享文件夹")ctx.setFolder=f; else ctx.setAppId=f; } }), setPlaceholder: () => ({ onChange: f => ctx.input = f }) }); return this; }
       addTextArea(fn) { fn({ setValue() {return this;}, setPlaceholder() {return this;}, onChange: f=>ctx.exclude=f }); return this; }
       addButton(fn) {
         const button = {
@@ -92,7 +91,6 @@ function setup(local, cloud = null) {
     async requestUrl({ url, method, body, headers }) {
       const u = new URL(url);
       assert.equal(u.origin, "https://open.feishu.cn");
-      if (u.pathname.startsWith("/open-apis/drive/")) return ctx.access(u,method,body);
       if (u.pathname === "/open-apis/auth/v3/tenant_access_token/internal") {
         assert.equal(method, "POST");
         ctx.authCalls = (ctx.authCalls || 0) + 1;
@@ -100,6 +98,8 @@ function setup(local, cloud = null) {
         return { status: 200, json: { code: 0, tenant_access_token: "fake", expire: 7200 } };
       }
       assert.equal(headers.Authorization, "Bearer fake");
+      if (u.pathname.startsWith("/open-apis/drive/v2/permissions/")) return ctx.access(u,method,body);
+      if (u.pathname.startsWith("/open-apis/drive/") || u.pathname.includes("/documents/Doctemp")) return ctx.drive(u,method,body,headers);
       const id = u.pathname.split("/")[5];
       const doc = docs.get(id);
       assert.ok(doc, "unknown document " + id);
@@ -156,13 +156,15 @@ function setup(local, cloud = null) {
   const runtime = {
     require(name) { assert.equal(name, "obsidian"); return api; },
     module: {}, crypto, TextEncoder, setTimeout: (cb, ms) => { ctx.wait = ms; cb(); },
+    FormData,Response,Blob,createImageBitmap:async()=>({width:1600,height:800,close(){}}),
+    document:{createElement:()=>ctx.picker={click(){}}},
     navigator: {clipboard:{writeText:async text=>{ctx.copied=text;}}},
     Date: class extends Date { static now() { return ctx.now ?? Date.now(); } },
     window: { open:url=>{ctx.opened=url;}, setInterval(cb, ms) { assert.equal(ms, 60000); ctx.tick = cb; return 1; } }
   };
   script.runInNewContext(runtime);
   const app = {
-    plugins: {plugins:{}}, metadataCache: { getFileCache:f=>f.doc?.cache || {}, getFirstLinkpathDest:p=>files.get(p) },
+    metadataCache: { getFileCache:f=>f.doc?.cache || {}, getFirstLinkpathDest:p=>files.get(p) },
     loadLocalStorage: () => structuredClone(ctx.saved),
     saveLocalStorage(key, state) { ctx.saved = structuredClone(state); },
     secretStorage: { getSecret: () => "mock-secret-value" },
@@ -1062,22 +1064,57 @@ function sharing(s) {
   }));
   const actions=[], modes = new Map([["Old","anyone_readable"]]);
   let seq=0;
-  const client = {
-    baseUrl:"https://open.feishu.cn/open-apis",getAccessToken:async()=>"fake",
-    uploadFile:async(name,bytes,folder)=>{
-      assert.equal(folder,"target");
-      actions.push({name,text:Buffer.from(bytes,"base64").toString("utf8")});
-      return "temp"+(++seq);
-    },
-    createImportTask: async(name,id)=>id,
-    waitForImportTask: async id=>({token:"Doc"+id,url:"https://my.feishu.cn/docx/Doc"+id}),
-    deleteFile:async(id,type)=>{assert.equal(type,"file");assert.match(id,/^temp/);},
-    getDocumentBlocksDetailed:async()=>[{block_type:27,block_id:"Img"}],
-    uploadImageMaterial:async(name,bytes,doc,block)=>{
-      assert.equal(block,"Img");
-      actions.push({name,doc});return "picture";
-    },
-    updateDocumentBlock:async(doc,id,token)=>assert.equal(token,"picture")
+  const ok=data=>({status:200,json:{code:0,data}});
+  s.removed=[];
+  s.drive=async(u,method,body,headers)=>{
+    const route=u.pathname.slice("/open-apis/".length);
+    if(route.endsWith("/upload_all")){
+      assert.equal(method,"POST");
+      const form=await new Response(body,{headers}).formData();
+      const file=form.get("file"),name=form.get("file_name");
+      assert.equal(file.name,name);
+      assert.equal(+form.get("size"),file.size);
+      if(route==="drive/v1/medias/upload_all"){
+        assert.equal(form.get("parent_type"),"docx_image");
+        assert.equal(form.get("parent_node"),"Img");
+        assert.equal(await file.text(),"PNG");
+        actions.push({name,doc:JSON.parse(form.get("extra")).drive_route_token});
+        return ok({file_token:"picture"});
+      }
+      assert.equal(route,"drive/v1/files/upload_all");
+      assert.equal(form.get("parent_type"),"explorer");
+      assert.equal(form.get("parent_node"),"target");
+      actions.push({name,text:await file.text()});
+      return ok({file_token:"temp"+(++seq)});
+    }
+    if(route==="drive/v1/import_tasks"){
+      const data=JSON.parse(body);
+      assert.equal(method,"POST");
+      assert.deepEqual(data.point,{mount_type:1,mount_key:"target"});
+      assert.equal(data.type,"docx");assert.equal(data.file_extension,"md");
+      return ok({ticket:data.file_token});
+    }
+    if(route.startsWith("drive/v1/import_tasks/")){
+      assert.equal(method,"GET");
+      const token="Doc"+route.split("/").at(-1);
+      return ok({result:s.task?.()??{job_status:0,token,url:"https://my.feishu.cn/docx/"+token,extra:["_pod_name"]}});
+    }
+    if(route.startsWith("drive/v1/files/")){
+      assert.equal(method,"DELETE");
+      assert.equal(u.searchParams.get("type"),"file");
+      assert.match(route,/\/temp\d+$/);
+      s.removed.push(route.split("/").at(-1));
+      return ok({});
+    }
+    assert.match(route,/^docx\/v1\/documents\/Doctemp\d+\/blocks/);
+    assert.equal(u.searchParams.get("document_revision_id"),"-1");
+    if(method==="GET"){
+      return ok(s.page?.(u)??{items:[{block_type:27,block_id:"Img"}],has_more:false});
+    }
+    assert.equal(method,"PATCH");assert.match(route,/blocks\/Img$/);
+    assert.deepEqual(JSON.parse(body).replace_image,{token:"picture",width:1200,height:600,align:2});
+    s.imageReplaced=true;
+    return ok({});
   };
   s.access=(u,method,body)=>{
     const id=u.pathname.split("/").at(-2);
@@ -1087,16 +1124,19 @@ function sharing(s) {
     }
     return {status:200,json:{code:0,data:{permission_public:{link_share_entity:modes.get(id)||"closed"}}}};
   };
-  s.plugin.app.plugins.plugins.obshare={settings:{uploadHistory:history,folderToken:"target"},feishuClient:client};
+  s.plugin.state.folderToken="target";
+  s.plugin.importHistory(history);
   const file=s.files.get(s.pair.path);
   Object.assign(file,{name:"测试.md",stat:{mtime:new Date("2026-12-18T18:20").getTime(),size:60}});
-  return {history,client,actions,modes,file};
+  return {history,actions,modes,file};
 }
 
 test("legacy shares: exact title, newest first, reject unrelated URLs, choose history instead of binding",async()=>{
   const s=setup("text"),{history,file}=sharing(s);
-  history.push({...history[0],title:"测试 中文"},{title:"测试",url:"https://my.feishu.cn.other/docx/External"},
+  history.push({...history[0],title:"测试 中文",docToken:"Third",url:"https://feishu.cn/docx/Third"},
+    {...history[0],url:"https://my.feishu.cn.other/docx/External"},
     {...history[0],docToken:"Wrong"},{...history[1]});
+  assert.equal(s.plugin.importHistory(history),1);
   s.events["file-open"]();
   assert.match(s.button.text,/分享后有修改.*2 次/);
   assert.deepEqual(Array.from(s.plugin.docs(file),d=>d.id),["New","Old"]);
@@ -1106,7 +1146,7 @@ test("legacy shares: exact title, newest first, reject unrelated URLs, choose hi
   assert.ok(s.nodes.some(n=>n.text?.startsWith("最新")));
   assert.equal(s.plugin.state.pairs.length,0);
   assert.equal(s.authCalls,undefined);
-  history.splice(1);
+  s.plugin.state.publications=s.plugin.state.publications.filter(r=>r.id==="Old");
   await s.plugin.pick(file,"md");
   assert.equal(s.copied,"[测试](<https://my.feishu.cn/docx/Old>)");
   s.plugin.pick(file,"open");
@@ -1252,7 +1292,7 @@ test("batch management: confirmed selection skips excluded notes and conflicts",
 test("connection check and privacy audit use GET; only confirmed PATCH can make a link public",async()=>{
   const s=setup("a","a"),{file,modes,actions}=sharing(s);
   const item=s.plugin.docs(file)[0];
-  assert.match(await s.plugin.testConnection("https://my.feishu.cn/docx/Doc1",true),/可读取/);
+  assert.match(await s.plugin.testConnection("https://my.feishu.cn/docx/Doc1"),/可读取/);
   s.plugin.permissionDialog(item);
   await s.click("检查权限");
   s.nodes.findLast(n=>n.tag==="select").value="anyone_readable";
@@ -1291,7 +1331,8 @@ test("share preview sends nothing, omits YAML and files by default, and always c
   assert.doesNotMatch(actions[0].text,/private|!\[\[/);
   assert.equal(actions[1].permission,"closed");
   assert.equal(history.length,2);
-  assert.equal(s.saved.publications.length,1);
+  assert.equal(s.saved.publications.length,3);
+  assert.deepEqual(s.removed,["temp1"]);
   assert.equal(s.plugin.state.pairs.length,0);
 });
 
@@ -1305,6 +1346,8 @@ test("explicit reference uploads do not recurse and only the new parent receives
   assert.match(docs[1].text,/docx\/Doctemp1/);
   assert.match(docs[1].text,/file\/temp2/);
   assert.ok(actions.some(a=>a.name==="图.png"));
+  assert.ok(s.imageReplaced);
+  assert.deepEqual(s.removed,["temp1","temp3"]);
   assert.deepEqual(actions.filter(a=>a.permission==="anyone_readable").map(a=>a.id),["Doctemp3"]);
 });
 
@@ -1344,18 +1387,17 @@ test("a folder move preserves all child bindings without matching neighboring pr
   assert.deepEqual(s.writes,[]);
 });
 
-test("guide and connection check do not copy credentials; using the original client requires opt-in",async()=>{
-  const s=setup("A","A");const {client}=sharing(s);
+test("guide, publishing and sync use the independent client without any peer plugin",async()=>{
+  const s=setup("A","A");const {file}=sharing(s);
+  assert.equal(s.plugin.app.plugins,undefined);
   s.commands.guide();
   assert.equal(s.modal,"配置向导");
   assert.equal(s.authCalls,undefined);
-  assert.notEqual(s.plugin.client().source,client);
-  s.plugin.state.useOriginal=true;
-  assert.equal(s.plugin.client().source,client);
-  await s.click("测试分享连接");
+  await s.click("测试连接");
   assert.ok(s.nodes.some(n=>n.text.includes("认证成功")));
+  await s.plugin.publish(await s.plugin.planShare(file),{selected:new Set(),mode:"closed"});
   await s.sync();
-  assert.equal(s.authCalls,undefined);
+  assert.equal(s.authCalls,1);
   assert.doesNotMatch(JSON.stringify(s.saved),/fake|mock-secret-value/);
 });
 
@@ -1442,8 +1484,8 @@ test("online retry honors turning off automatic sync during a request",async()=>
 });
 
 test("saved edit updates unbound share status within the same minute for exact timestamps",()=>{
-  const s=setup("base"),{file,history}=sharing(s);
-  history[1].time=file.stat.mtime;
+  const s=setup("base"),{file}=sharing(s);
+  Object.assign(s.plugin.state.publications[0],{time:file.stat.mtime,minutePrecision:false});
   s.events["file-open"]();
   assert.equal(s.button.dataset.state,"shared");
   file.stat.mtime++;
@@ -1465,7 +1507,110 @@ test("a failed permission check keeps the new document visible but never proceed
   await assert.rejects(s.plugin.publish(await s.plugin.planShare(file),
     {selected:new Set(),mode:"anyone_readable"}),/403/);
   assert.equal(actions.length,1);
-  assert.equal(s.saved.publications.length,1);
+  assert.equal(s.saved.publications.length,3);
   assert.equal(s.saved.publications[0].permission,undefined);
   assert.equal(s.saved.activity[0].kind,"错误");
+});
+
+test("legacy import keeps only validated links and metadata, with no credentials or automatic binding",async()=>{
+  const s=setup("test");
+  const row={title:"测试",url:"https://my.feishu.cn/docx/Alpha?auth=sensitive",uploadTime:"2026-01-01 12:00",
+    isReferencedDocument:true,appSecret:"sensitive",path:"Private.md",permissions:{isPublic:true}};
+  const rows=[row,null,{}, {...row,docToken:"Other"}, {...row,url:"file:///etc/hosts"},
+    {...row,title:"wrong",uploadTime:"not a date"}, {...row,uploadTime:"2026-01-02 14:59"}];
+  assert.equal(s.plugin.importHistory(rows),1);
+  assert.equal(s.plugin.importHistory(rows),0);
+  assert.equal(s.saved.publications[0].time,Date.parse("2026-01-02T14:59"));
+  assert.equal(s.saved.publications[0].permission,"anyone_readable");
+  assert.doesNotMatch(JSON.stringify(s.saved),/sensitive|Private|appSecret|mock-secret-value/);
+  s.plugin=s.start();
+  assert.equal(s.plugin.docs(s.files.get(s.pair.path)).length,1);
+  assert.equal(s.plugin.state.pairs.length,0);
+  assert.equal(s.authCalls,undefined);
+  assert.throws(()=>s.plugin.importHistory({}),/uploadHistory/);
+});
+
+test("import file picker reads history only and reports a bad file",async()=>{
+  const s=setup("text");s.commands.guide();await s.click("导入旧分享历史");
+  const history=[{title:"测试",url:"https://my.feishu.cn/docx/Alpha",uploadTime:"2026-03-01 13:22"}];
+  s.picker.files=[{size:1000,text:async()=>JSON.stringify({uploadHistory:history,appId:"ignore",appSecret:"ignore",auto:true})}];
+  await s.picker.onchange();
+  assert.equal(s.saved.publications.length,1);
+  assert.equal(s.saved.auto,false);assert.equal(s.saved.appId,"test");
+  s.picker.files=[{size:2,text:async()=>"{"}];await s.picker.onchange();
+  assert.ok(s.nodes.some(n=>n.text.includes("JSON")));
+  assert.equal(s.authCalls,undefined);
+});
+
+test("history storage failure does not replace the active records",()=>{
+  const s=setup("text"),{history}=sharing(s);
+  s.plugin.app.saveLocalStorage=()=>{throw new Error("full")};
+  assert.throws(()=>s.plugin.importHistory([{...history[0],url:"https://feishu.cn/docx/Three",docToken:"Three"}]),/full/);
+  assert.equal(s.plugin.state.publications.length,2);
+});
+
+test("upgrade from shared authorization stops the timer and preserves bindings",async()=>{
+  const s=setup("base","base");await s.sync();
+  s.saved.useOriginal=true;s.saved.auto=true;
+  s.plugin=s.start();s.local="changed";s.tick();await s.idle();
+  assert.equal(s.plugin.state.auto,false);
+  assert.equal(s.plugin.state.pairs.length,1);
+  assert.equal(s.plugin.state.useOriginal,undefined);
+  assert.deepEqual(s.writes,[]);
+});
+
+test("folder setting rejects unknown hosts; changed destination invalidates preview before network",async()=>{
+  const s=setup("text"),{file}=sharing(s);s.tab.display();
+  s.setFolder("https://example.feishu.cn.other/drive/folder/target");
+  assert.equal(s.saved.folderToken,"");
+  const opts={selected:new Set(),mode:"closed"};
+  await assert.rejects(s.plugin.publish(await s.plugin.planShare(file),opts),/分享文件夹/);
+  s.setFolder("https://tenant.feishu.cn/drive/folder/target?from=copy");
+  assert.equal(s.saved.folderToken,"target");
+  const plan=await s.plugin.planShare(file);
+  s.setFolder("newfolder");
+  await assert.rejects(s.plugin.publish(plan,opts),/配置已改变/);
+  assert.equal(s.authCalls,undefined);
+});
+
+test("transient import states and paginated image list use the correct item",async()=>{
+  const {s,file}=prepareShare();
+  let polls=0;
+  s.task=()=>++polls<3?{job_status:polls}:undefined;
+  s.page=u=>u.searchParams.get("page_token")==="x+y"?
+    {has_more:false,items:[{block_type:27,block_id:"Img"}]}:
+    {has_more:true,page_token:"x+y",items:[{block_type:2}]};
+  await s.plugin.publish(await s.plugin.planShare(file),{selected:new Set(["图.png"]),mode:"closed"});
+  assert.equal(polls,3);assert.equal(s.imageReplaced,true);
+});
+
+test("timeouts and failed imports only delete their temporary Markdown",async()=>{
+  for (const status of [2,3]) {
+    const s=setup("test"),{file,actions}=sharing(s);
+    s.task=()=>({job_status:status});
+    await assert.rejects(s.plugin.publish(await s.plugin.planShare(file),
+      {selected:new Set(),mode:"anyone_readable"}),status===2?/超时/:/导入失败/);
+    assert.equal(actions.length,1);
+    assert.deepEqual(s.removed,["temp1"]);
+    assert.equal(s.saved.publications.length,2);
+  }
+});
+
+test("truncated imports and repeated page tokens block public access",async()=>{
+  for(const truncated of [true,false]){
+    const {s,file,actions}=prepareShare();
+    if(truncated)s.task=()=>({job_status:0,token:"Doctemp1",url:"https://feishu.cn/docx/Doctemp1",extra:["_pod_name","1000"]});
+    else s.page=()=>({items:[],has_more:true,page_token:"same"});
+    await assert.rejects(s.plugin.publish(await s.plugin.planShare(file),
+      {selected:new Set(["图.png"]),mode:"anyone_readable"}),truncated?/截断/:/重复的分页/);
+    assert.equal(s.saved.publications[0].permission,"closed");
+    assert.ok(!actions.some(a=>a.permission==="anyone_readable"));
+  }
+});
+
+test("invalid upload tokens are never used to import, delete or publish anything",async()=>{
+  const s=setup("test"),{file}=sharing(s);let requests=0;
+  s.drive=()=>{requests++;return {status:200,json:{code:0,data:{file_token:"../untrusted"}}}};
+  await assert.rejects(s.plugin.publish(await s.plugin.planShare(file),{selected:new Set(),mode:"closed"}),/上传标识/);
+  assert.equal(requests,1);assert.deepEqual(s.removed,[]);
 });

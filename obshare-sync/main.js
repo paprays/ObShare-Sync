@@ -1,6 +1,6 @@
 "use strict";
 // 应用认证和文档块请求改自 xigua222/ObShare 1.2.1 的 feishu-api.ts。
-const { Plugin, PluginSettingTab, Modal, Notice, SecretComponent, Setting, getIcon, getAllTags, arrayBufferToBase64, requestUrl } = require("obsidian");
+const { Plugin, PluginSettingTab, Modal, Notice, SecretComponent, Setting, getIcon, getAllTags, requestUrl } = require("obsidian");
 
 const API = "https://open.feishu.cn/open-apis";
 const ID = /^[a-zA-Z0-9_-]+$/;
@@ -55,6 +55,12 @@ function documentId(url) {
   return match[1];
 }
 
+function folderId(input) {
+  const value = input.trim();
+  return ID.test(value) ? value :
+    /^https:\/\/(?:[a-z0-9-]+\.)*feishu\.cn\/drive\/folder\/([\w-]+)\/?(?:[?#].*)?$/i.exec(value)?.[1] || "";
+}
+
 function markdown(text) {
   const value = text.replace(/\r\n/g, "\n");
   check(value.length <= 100000 && !value.includes("\0"), "单个代码块最多 100000 个 UTF-16 单元，且不能包含空字符。");
@@ -87,10 +93,10 @@ function readBlock(data, id) {
   return { block: block.block_id, text: markdown(text) };
 }
 
-async function call(path, method, body, token) {
-  const headers = { "Content-Type": "application/json; charset=utf-8" };
+async function call(path, method, body, token, contentType) {
+  const headers = { "Content-Type": contentType || "application/json; charset=utf-8" };
   if (token) headers.Authorization = `Bearer ${token}`;
-  const response = await requestUrl({ url: API + path, method, headers, body: JSON.stringify(body), throw: false });
+  const response = await requestUrl({ url: API + path, method, headers, body: contentType ? body : JSON.stringify(body), throw: false });
   const reason = { 401:"应用认证失效，请检查凭证后重试。", 403:"没有访问权限，请将应用添加为文档协作者。", 404:"找不到文档，请核对链接和访问权限。", 429:"请求频繁，请稍后重试。" };
   check(response.status >= 200 && response.status < 300, "飞书 HTTP " + response.status + "：" + (reason[response.status] || "请检查网络和应用权限。"));
   const result = response.json;
@@ -178,6 +184,71 @@ class FeishuApiClient {
       (!remote.block || current.block === remote.block), "飞书回读与提交内容不一致，请检查文档及版本历史，未推进同步记录。");
     return current;
   }
+
+  async uploadFile(name, bytes, parent, docId) {
+    check(name && !/[\0\r\n"]/.test(name) && typeof parent==="string" && ID.test(parent) && (docId===undefined || typeof docId==="string" && ID.test(docId)), "文件名或上传位置无效。");
+    check(bytes.byteLength > 0 && bytes.byteLength <= 20*1024*1024, "单个上传文件不能为空或超过 20 MiB。");
+    const form = new FormData();
+    form.append("file_name", name);
+    form.append("parent_type", docId ? "docx_image" : "explorer");
+    form.append("parent_node", parent);
+    form.append("size", String(bytes.byteLength));
+    if (docId) form.append("extra", JSON.stringify({drive_route_token:docId}));
+    form.append("file", new Blob([bytes], {type:"application/octet-stream"}), name);
+    const body = new Response(form);
+    const path = docId ? "/drive/v1/medias/upload_all" : "/drive/v1/files/upload_all";
+    const result = await call(path,"POST",await body.arrayBuffer(),await this.getAccessToken(),body.headers.get("content-type"));
+    const token = result.data?.file_token;
+    check(typeof token === "string" && ID.test(token), "飞书未返回有效的上传标识。");
+    return token;
+  }
+
+  async importMarkdown(name, fileToken, folder) {
+    const path = "/drive/v1/import_tasks";
+    const task = await call(path,"POST",{
+      file_extension:"md",file_name:titleOf(name),file_token:fileToken,type:"docx",
+      point:{mount_type:1,mount_key:folder}
+    },await this.getAccessToken());
+    const ticket = task.data?.ticket;
+    check(typeof ticket === "string" && ID.test(ticket), "飞书未返回有效的导入任务。");
+    for (let i=0; i<20; i++) {
+      await new Promise(resolve=>setTimeout(resolve,1500));
+      const {data} = await call(path+"/"+ticket,"GET",undefined,await this.getAccessToken());
+      const result = data?.result ?? data;
+      if (result?.job_status === 0) return result;
+      check([1,2].includes(result?.job_status), "飞书导入失败，请检查文件格式、大小和文件夹权限。");
+    }
+    throw new Error("飞书导入超时，请到目标文件夹核对后再试。");
+  }
+
+  async imageBlocks(id) {
+    const blocks = [], seen = new Set();
+    let page = "";
+    do {
+      check(!seen.has(page), "飞书返回了重复的分页标识。");
+      seen.add(page);
+      const data = await this.request(id, "/blocks?page_size=500&document_revision_id=-1" +
+        (page ? "&page_token="+encodeURIComponent(page) : ""));
+      check(Array.isArray(data.items) && typeof data.has_more === "boolean" &&
+        (!data.has_more || typeof data.page_token==="string" && data.page_token), "飞书返回的图片列表不完整。");
+      blocks.push(...data.items.filter(b=>b.block_type===27));
+      page = data.has_more ? data.page_token : "";
+    } while (page);
+    return blocks;
+  }
+
+  async replaceImage(id, block, file, bytes, validate) {
+    check(typeof block==="string" && ID.test(block), "飞书图片位置无效。");
+    const bitmap = await createImageBitmap(new Blob([bytes]));
+    const scale = Math.min(1,1200/bitmap.width,800/bitmap.height);
+    const width = Math.max(1,Math.round(bitmap.width*scale)), height = Math.max(1,Math.round(bitmap.height*scale));
+    bitmap.close();
+    validate();
+    const token = await this.uploadFile(file.name,bytes,block,id);
+    await this.request(id,"/blocks/"+block+"?document_revision_id=-1","PATCH",{
+      replace_image:{token,width,height,align:2}
+    },validate);
+  }
 }
 
 const PERMISSION = {
@@ -194,20 +265,18 @@ const retryable = e => /offline|network|fetch|socket|timed? ?out|ECONN|ENOTFOUND
 const safeReason = e => /https?:|bearer|token|secret[:=]/i.test(e.message) ? "请求未完成，请检查网络与授权。" : String(e.message || "未知错误").slice(0, 180);
 
 function shareRecords(plugin) {
-  const history = plugin.original()?.settings?.uploadHistory || [];
+  const history = plugin.state.publications || [];
   const records = new Map();
   const paths = new Map((plugin.state.associations || []).map(x => [x.id, x.path]));
-  for (const item of [...(plugin.state.publications || []), ...history]) {
+  for (const item of history) {
     if (typeof item?.title !== "string" || !item.title || typeof item.url !== "string") continue;
     let id;
     try { id = documentId(item.url); } catch { continue; }
-    if (item.docToken && item.docToken !== id) continue;
-    const time = item.time || Date.parse(String(item.uploadTime).replace(" ", "T")) || 0;
+    const time = item.time || 0;
     if (records.has(id) && records.get(id).time >= time) continue;
     records.set(id, {
       id, title: item.title, url: item.url.trim(), time, path: paths.get(id) || item.path,
-      minutePrecision: !item.time && /[ T]\d{2}:\d{2}$/.test(item.uploadTime),
-      permission: item.permission ?? (item.permissions?.isPublic ? "anyone_readable" : undefined)
+      minutePrecision: item.minutePrecision, permission: item.permission
     });
   }
   return [...records.values()].sort((a, b) => b.time - a.time);
@@ -348,16 +417,34 @@ async function access(client, id, mode, type = "docx") {
 
 class ObShareSync extends Plugin {
 
-  original() { return this.app.plugins?.plugins?.obshare; }
-
-  shareClient() {
-    const client = this.original()?.feishuClient;
-    check(client?.baseUrl === API, "请启用并配置原版 ObShare，分享不会使用其他账号。");
-    return client;
-  }
-
-  permissionsClient(item) {
-    return item.sync ? this.client() : this.shareClient();
+  importHistory(history) {
+    check(Array.isArray(history), "找不到 ObShare 的 uploadHistory 记录。");
+    const rows = [];
+    for (const item of history) {
+      if (typeof item?.title !== "string" || !item.title.trim() || /[\r\n\0]/.test(item.title) ||
+          typeof item.url !== "string" || typeof item.uploadTime !== "string") continue;
+      const url = item.url.trim().split(/[?#]/)[0];
+      let id;
+      try { id = documentId(url); } catch { continue; }
+      if (item.docToken && item.docToken !== id) continue;
+      const time = Date.parse(item.uploadTime.replace(" ","T"));
+      if (!Number.isFinite(time)) continue;
+      rows.push({id,title:item.title,url,time,minutePrecision:/[ T]\d{2}:\d{2}$/.test(item.uploadTime),
+        permission:item.permissions?.isPublic===true ? "anyone_readable" : undefined});
+    }
+    const known = new Set(shareRecords(this).map(r=>r.id));
+    const added = rows.sort((a,b)=>b.time-a.time).filter(r=>{
+      if (known.has(r.id)) return false;
+      known.add(r.id);
+      return true;
+    });
+    if (added.length) {
+      const publications = [...(this.state.publications||[]),...added];
+      this.app.saveLocalStorage(KEY,{...this.state,publications});
+      this.state.publications = publications;
+      this.renderStatus();
+    }
+    return added.length;
   }
 
   statusFor(file, pair, history) {
@@ -502,25 +589,15 @@ class ObShareSync extends Plugin {
     },"mod-cta");
   }
 
-  async testConnection(input, useShare = false) {
-    const client = useShare ? this.shareClient() : this.client();
+  async testConnection(input) {
+    const client = this.client();
     await client.getAccessToken();
     if (!input) return "应用认证成功。填入文档链接可检查读取权限。";
     const id = documentId(input);
-    const revision = await (useShare ? this.originalApi() : client).revision(id);
+    const revision = await client.revision(id);
     let scope;
     try { scope = PERMISSION[await access(client,id)]; } catch { scope = "无权查看分享设置"; }
     return "可读取文档 · 版本 "+revision+" · "+scope+"。未写入，编辑权限需单独确认。";
-  }
-
-  originalApi() {
-    const source = this.shareClient();
-    if (this.sharedApi?.source !== source) {
-      this.sharedApi = new FeishuApiClient();
-      this.sharedApi.source = source;
-      this.sharedApi.getAccessToken = () => source.getAccessToken();
-    }
-    return this.sharedApi;
   }
 
   installActions() {
@@ -602,7 +679,7 @@ class ObShareSync extends Plugin {
     }
     button(bar,rows.length?"更新分享（另存新版）":"预览并分享","share-2",launch(()=>this.sharePreview(file)));
     button(bar,"全部文档","cloud",launch(()=>this.dashboard()));
-    if (!this.state.appId && !this.state.useOriginal) button(bar,"配置向导","settings",()=>this.guide());
+    if (!this.state.appId || !this.state.secretName || !this.state.folderToken) button(bar,"配置向导","settings",()=>this.guide());
     if (rows.length) el.createEl("h4",{text:"富文本分享历史 · 不用于双向同步"});
     for (const [i,item] of rows.entries()) {
       const entry = el.createDiv({cls:"oss-card"});
@@ -723,20 +800,34 @@ class ObShareSync extends Plugin {
 
   guide() {
     const m=panel(this,"配置向导","settings"), el=m.contentEl;
-    el.createEl("p",{text:"1. 富文本分享：启用原版 ObShare，配置自建应用、文件夹和权限。历史链接在本机读取，不需要重新授权。"});
-    el.createEl("p",{text:"2. 双向同步：在设置中选择复用 ObShare，或填写独立应用的 App ID 并在密钥库选择 App Secret。应用需要 docx:document 权限和目标文档的编辑权限。"});
+    el.createEl("p",{text:"1. 在 ObShare Sync 设置中填写飞书自建应用的 App ID，在 Obsidian 密钥库选择 App Secret。发布和同步共用此应用，不需要其他插件。"});
+    el.createEl("p",{text:"2. 同步需要 docx:document 和目标文档编辑权限。发布还需填写分享文件夹链接，授予应用文件夹写入、上传、导入、管理链接权限及清理临时文件的权限。"});
     el.createEl("p",{text:"3. 新建可信的私有空白文档，复制 /docx/ 链接。点击笔记底部的飞书入口进行绑定。不要绑定已有富文档。"});
     el.createEl("p",{text:"覆盖非空内容前，插件在库配置目录的 obshare-sync-backups 下保存双方明文。备份不会自动清理，请检查其他同步工具是否会上传此目录。"});
     const input=el.createEl("input",{type:"url",placeholder:"可选：飞书文档链接",attr:{"aria-label":"检查访问权限"}});
     const bar=el.createDiv({cls:"oss-actions"});
     const result=el.createDiv({attr:{role:"status"}});
-    for (const [label,share] of [["测试同步连接",false],["测试分享连接",true]]) {
-      button(bar,label,"plug",async()=>{
-        result.setText("检查中…");
-        try { result.setText(await this.testConnection(input.value.trim(),share)); }
-        catch(e) { result.setText(safeReason(e)); }
-      });
-    }
+    button(bar,"测试连接","plug",async()=>{
+      result.setText("检查中…");
+      try { result.setText(await this.testConnection(input.value.trim())); }
+      catch(e) { result.setText(safeReason(e)); }
+    });
+    button(bar,"导入旧分享历史","file-input",()=>{
+      const picker = document.createElement("input");
+      picker.type = "file";
+      picker.accept = ".json";
+      picker.onchange = async()=>{
+        const file = picker.files?.[0];
+        if (!file || this.stopped) return;
+        try {
+          check(file.size<=10*1024*1024,"请选择小于 10 MiB 的配置文件。");
+          const data = JSON.parse(await file.text());
+          if (!this.stopped) result.setText("新增 "+this.importHistory(data?.uploadHistory)+" 条记录，已跳过重复和无效项。");
+        } catch (e) { result.setText(e instanceof SyntaxError ? "文件不是有效的 JSON。" : safeReason(e)); }
+      };
+      picker.click();
+    });
+    el.createEl("p",{cls:"oss-sub",text:"可选择原版 ObShare 的 data.json，仅导入分享记录。不会复制凭证、自动绑定、改变权限或上传文件。"});
     button(bar,"打开设置","settings",()=>{m.close();this.app.setting.open();this.app.setting.openTabById(this.manifest.id);});
   }
 
@@ -748,7 +839,7 @@ class ObShareSync extends Plugin {
     const bar=el.createDiv({cls:"oss-actions"});
     let checked;
     button(bar,"检查权限","shield-check",async()=>{
-      checked=await access(this.permissionsClient(item),item.id);
+      checked=await access(this.client(),item.id);
       state.setText("当前："+PERMISSION[checked]);
     });
     const opt=select(bar,"新链接权限",{closed:PERMISSION.closed,tenant_readable:PERMISSION.tenant_readable,anyone_readable:PERMISSION.anyone_readable});
@@ -756,7 +847,7 @@ class ObShareSync extends Plugin {
       check(checked,"请先检查当前权限。");
       const next=opt.value, expected=checked;
       confirmAction(this,"确认更改链接权限",item.title+"："+PERMISSION[expected]+" → "+PERMISSION[next],"确认更改",async()=>{
-        const client=this.permissionsClient(item);
+        const client=this.client();
         check(await access(client,item.id)===expected,"权限已变化，请重新核对。");
         checked=await access(client,item.id,next);
         state.setText("已核对："+PERMISSION[checked]);
@@ -779,7 +870,7 @@ class ObShareSync extends Plugin {
         const row=list.createDiv({cls:"oss-card"});
         let label;
         try {
-          const mode=await access(this.permissionsClient(item),item.id);
+          const mode=await access(this.client(),item.id);
           label=PERMISSION[mode];
           if (PUBLIC.has(mode)) { count++;row.addClass("oss-warning"); }
         } catch (e) { label="未确认："+safeReason(e); unknown++; }
@@ -812,7 +903,8 @@ class ObShareSync extends Plugin {
         mtime:dest.stat.mtime, size:dest.stat.size});
       links.push({start,end,path:dest.path});
     }
-    return {file,path:file.path,raw,yaml,files:[...files.values()],links:links.sort((a,b)=>b.start-a.start)};
+    const {folderToken,appId,secretName}=this.state;
+    return {file,path:file.path,raw,yaml,folderToken,appId,secretName,files:[...files.values()],links:links.sort((a,b)=>b.start-a.start)};
   }
 
   sharePreview(file) {
@@ -845,7 +937,7 @@ class ObShareSync extends Plugin {
       const scope=el.createDiv({cls:"oss-actions"});
       scope.createSpan({text:"主文档链接权限"});
       const mode=select(scope,"链接权限",{closed:"关闭链接分享",tenant_readable:"组织内可读",anyone_readable:"互联网可读"});
-      el.createEl("p",{cls:"oss-sub",text:"通过 ObShare 上传到其配置的文件夹。文件夹成员仍可能有权访问。引用文档和附件会关闭链接分享，不对外公开。失败时部分内容可能已上传，请到飞书核对。"});
+      el.createEl("p",{cls:"oss-sub",text:"上传到设置中的分享文件夹，文件夹成员仍可能有权访问。引用文档和附件会关闭链接分享。失败时部分内容可能已上传，请到飞书核对。"});
       const summary=el.createEl("strong",{attr:{role:"status"}});
       const preview=el.createEl("pre",{cls:"oss-source"});
       function refresh(){
@@ -866,15 +958,16 @@ class ObShareSync extends Plugin {
 
   async publish(plan, options) {
     check(!this.publishing && !this.stopped,"分享正在进行或插件已停用。");
-    const client=this.shareClient();
-    const folder=this.original().settings.folderToken;
-    check(folder,"请在 ObShare 设置中配置分享文件夹。");
+    const client=this.client();
+    const folder=plan.folderToken;
+    check(typeof folder==="string" && ID.test(folder),"请在 ObShare Sync 设置中填写飞书分享文件夹链接。");
     check(["closed","tenant_readable","anyone_readable"].includes(options.mode),"无效的分享权限。");
     check(!/[\r\n"]/.test(plan.file.name),"请移除文件名中的引号或换行。");
     const {vault}=this.app;
     const selected=plan.files.filter(item=>options.selected.has(item.path));
     const validate = (item,raw) => {
-      check(!this.stopped && this.original()?.feishuClient===client && this.original().settings.folderToken===folder,
+      check(!this.stopped && this.client()===client && this.state.folderToken===folder &&
+        this.state.appId===plan.appId && this.state.secretName===plan.secretName,
         "分享配置已改变，请重新预览。");
       check(vault.getFileByPath(item.path)===item.file && item.file.path===item.path &&
         !excluded(this,item.file,raw) && !item.blocked, "文件已变化或被排除，请重新预览。");
@@ -891,28 +984,30 @@ class ObShareSync extends Plugin {
     const publishNote=async (item, content, images, scope)=>{
       check(content.trim(),"分享内容为空。");
       const name=item.file.name;
-      const tmp=await client.uploadFile(name, arrayBufferToBase64(new TextEncoder().encode(content).buffer),folder);
+      const tmp=await client.uploadFile(name,new TextEncoder().encode(content).buffer,folder);
       let result;
       try {
-        const ticket=await client.createImportTask(name,tmp,folder);
-        result=await client.waitForImportTask(ticket);
+        result=await client.importMarkdown(name,tmp,folder);
       } finally {
-        try { await client.deleteFile(tmp,"file"); } catch { notice("临时 Markdown 文件未清理，请在飞书中检查。","circle-alert"); }
+        try { await call("/drive/v1/files/"+tmp+"?type=file","DELETE",undefined,await client.getAccessToken()); }
+        catch { notice("临时 Markdown 文件未清理，请在飞书中检查。","circle-alert"); }
       }
-      check(result?.token && documentId(result.url)===result.token,"飞书未返回有效链接。");
+      check(typeof result?.url==="string" && documentId(result.url)===result.token,"飞书未返回有效链接。");
       const row={id:result.token,path:item.path,title:titleOf(item.path),url:result.url,time:Date.now()};
       (this.state.publications ||= []).unshift(row);
       try { row.permission=await access(client,row.id,"closed"); }
       finally { this.save(); }
+      // 完整导入也会返回 _pod_name，其他提示仍需人工核对。
+      check(result.extra == null || (Array.isArray(result.extra) && result.extra.every(flag=>flag==="_pod_name")),
+        "飞书导入可能截断内容。已保留新文档链接，请核对后分享。");
       if (images.length) {
-        const blocks=(await client.getDocumentBlocksDetailed(row.id)).filter(b=>b.block_type===27);
+        const blocks=await client.imageBlocks(row.id);
         check(blocks.length===images.length,"未能确认图片位置，已停止上传图片。新文档链接已保留。");
         for (const [i,img] of images.entries()) {
           validate(img);
           const data=await vault.readBinary(img.file);
           validate(img);
-          const token=await client.uploadImageMaterial(img.file.name,arrayBufferToBase64(data),row.id,blocks[i].block_id);
-          await client.updateDocumentBlock(row.id,blocks[i].block_id,token,{path:img.path});
+          await client.replaceImage(row.id,blocks[i].block_id,img.file,data,()=>validate(img));
         }
       }
       if (scope!=="closed") {
@@ -941,7 +1036,7 @@ class ObShareSync extends Plugin {
         } else {
           const bytes=await vault.readBinary(item.file);
           validate(item);
-          const token=await client.uploadFile(item.file.name,arrayBufferToBase64(bytes),folder);
+          const token=await client.uploadFile(item.file.name,bytes,folder);
           await access(client,token,"closed","file");
           uploaded.set(item.path,"https://feishu.cn/file/"+token);
         }
@@ -971,7 +1066,7 @@ class ObShareSync extends Plugin {
   }
   onload() {
     this.stopped = false;
-    this.state = { appId: "", secretName: "", auto: false, pairs: [] };
+    this.state = { appId: "", secretName: "", folderToken: "", auto: false, pairs: [] };
     const saved = this.app.loadLocalStorage(KEY);
     if (saved != null) {
       const pairs = saved.pairs;
@@ -982,7 +1077,12 @@ class ObShareSync extends Plugin {
         notice("本地绑定有重复或缺失，已停止同步。请检查绑定记录后重新加载插件。", "circle-alert");
         return;
       }
-      this.state = { ...saved, auto: saved.auto === true };
+      this.state = { ...this.state, ...saved, auto: saved.auto === true };
+      if (saved.useOriginal === true) {
+        this.state.auto = false;
+        notice("原版认证已停用，自动同步已关闭。请在 ObShare Sync 设置中核对应用和密钥。","circle-alert");
+      }
+      delete this.state.useOriginal;
     }
     this.addSettingTab(new SyncSettings(this.app, this));
     const bind = () => {
@@ -1078,7 +1178,6 @@ class ObShareSync extends Plugin {
   }
 
   client() {
-    if (this.state.useOriginal === true) return this.api = this.originalApi();
     const { appId, secretName } = this.state;
     const secret = secretName && this.app.secretStorage.getSecret(secretName);
     check(appId && secret, "请在 ObShare Sync 设置中填写 App ID 并选择 App Secret。");
@@ -1307,11 +1406,11 @@ class SyncSettings extends PluginSettingTab {
       }
       if (key !== "auto") plugin.api = null;
     };
-    setting(el,"复用 ObShare 同步认证","link-2").setDesc("仅复用已启用的原版应用，不复制密钥。关闭后使用下方独立配置。")
-      .addToggle(t=>t.setValue(state.useOriginal===true).onChange(v=>change("useOriginal",v)));
+    setting(el,"分享文件夹","folder").setDesc("粘贴飞书 /drive/folder/ 链接或文件夹标识。仅发布时需要。")
+      .addText(t=>t.setValue(state.folderToken||"").onChange(v=>change("folderToken",folderId(v))));
     setting(el,"安静模式","bell-off").setDesc("隐藏操作成功提示，仍显示错误和冲突。")
       .addToggle(t=>t.setValue(state.quiet===true).onChange(v=>change("quiet",v)));
-    setting(el,"排除目录和标签","shield").setDesc("每行一项：私密目录路径、笔记路径或 #标签。对本插件的分享和同步生效，不改变原版行为。")
+    setting(el,"排除目录和标签","shield").setDesc("每行一项：目录路径、笔记路径或 #标签。对分享和同步生效。")
       .addTextArea(t=>t.setValue(state.excludes||"").setPlaceholder("Private\n#private").onChange(v=>{change("excludes",v);plugin.renderStatus();}));
     setting(el, "飞书应用 App ID", "app-window").addText(t => t.setValue(state.appId).onChange(v => change("appId", v.trim())));
     const secret = setting(el, "App Secret", "key-round").setDesc("在 Obsidian 密钥库中选择飞书自建应用密钥。请授予应用目标文档的读写权限。");

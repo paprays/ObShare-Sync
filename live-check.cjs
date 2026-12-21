@@ -203,11 +203,12 @@ async function test(client, requestUrl, resumeTitle) {
   report.stage = "passed";
 }
 
-exports.run = async (client, requestUrl, resumeTitle) => {
+exports.run = async (app, requestUrl, resumeTitle) => {
   if (report.stage) return report;
   report.stage = "preflight";
   try {
-    check(client?.baseUrl === "https://open.feishu.cn/open-apis" && typeof requestUrl === "function", "host not ready");
+    const client = app.plugins.plugins["obshare-sync"]?.client();
+    check(typeof client?.getAccessToken === "function" && typeof requestUrl === "function", "host not ready");
     await test(client, requestUrl, resumeTitle);
   } catch (e) {
     report.failure ||= /^(飞书|无法|文档|请使用|原代码块|找不到飞书|代码块)/.test(e.message) ? e.message.slice(0, 90) : e.name;
