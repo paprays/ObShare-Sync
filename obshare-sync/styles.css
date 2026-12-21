@@ -45,3 +45,109 @@ button .svg-icon.obshare-sync-icon {
 @keyframes obshare-sync-turn {
   to { transform: rotate(360deg); }
 }
+
+.modal.oss-panel {
+  width: min(620px, 92vw);
+  max-height: 88vh;
+}
+
+.modal.oss-panel.oss-wide {
+  width: min(980px, 94vw);
+}
+
+.oss-panel .modal-content {
+  overflow: auto;
+  padding-inline-end: var(--size-4-1);
+  overflow-wrap: anywhere;
+}
+
+.oss-panel :is(p, .oss-name) {
+  white-space: pre-wrap;
+}
+
+.oss-panel .oss-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  flex-wrap: wrap;
+  margin-block: var(--size-4-3);
+}
+
+.oss-panel input[type="url"], .oss-panel .oss-edit {
+  width: 100%;
+}
+
+.oss-panel input[type="search"] {
+  min-width: 10em;
+  flex: 1;
+}
+
+.oss-panel .oss-card {
+  border-top: 1px solid var(--background-modifier-border);
+  padding-block: var(--size-4-2);
+}
+
+.oss-panel .oss-sub {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.oss-panel .oss-warning {
+  color: var(--text-warning);
+}
+
+.oss-panel .oss-option {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  padding: var(--size-4-1);
+}
+
+.oss-panel summary {
+  cursor: pointer;
+  padding-block: var(--size-4-2);
+}
+
+.oss-panel :is(.oss-diff, .oss-source, .oss-edit) {
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-small);
+  background: var(--background-secondary);
+  white-space: pre-wrap;
+  overflow: auto;
+  max-height: 42vh;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  margin-block: var(--size-4-2);
+}
+
+.oss-panel .oss-edit {
+  min-height: 12em;
+  resize: vertical;
+}
+
+.oss-panel .oss-source { padding: var(--size-4-3); }
+
+.oss-panel .oss-diff {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0,1fr));
+}
+
+.oss-diff > * {
+  padding: 2px var(--size-4-2);
+  min-height: 1.5em;
+}
+
+.oss-diff > strong {
+  position: sticky;
+  top: 0;
+  background: var(--background-secondary-alt);
+}
+
+.oss-diff > :nth-child(2n) {
+  border-inline-start: 1px solid var(--background-modifier-border);
+}
+
+.oss-diff .oss-minus { background: rgba(var(--color-red-rgb), .16); }
+.oss-diff .oss-plus { background: rgba(var(--color-green-rgb), .16); }
+.oss-diff .oss-minus::before { content: "− "; }
+.oss-diff .oss-plus::before { content: "+ "; }

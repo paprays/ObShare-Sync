@@ -33,6 +33,11 @@ async function test(client, requestUrl, resumeTitle) {
     loadLocalStorage: () => saved,
     saveLocalStorage(key, value) { saved = JSON.parse(JSON.stringify(value)); },
     vault: {
+      configDir:dir,
+      adapter: {
+        exists: p=>fs.access(p).then(()=>true,()=>false), mkdir:p=>fs.mkdir(p),
+        read:p=>fs.readFile(p,"utf8"), write:(p,t)=>fs.writeFile(p,t,{flag:"wx",mode:0o600})
+      },
       on() {},
       getFileByPath: p => files.get(p),
       async read(f) { check(f === file, "unexpected note"); return read(); },
