@@ -1132,15 +1132,31 @@ test("ambiguous legacy titles require choice and explicit associations survive m
   assert.equal(s.plugin.docs(dest)[0].id,"Old");
 });
 
-test("file and editor menus expose link actions, without file-list decorations",async()=>{
+test("file and editor menus only offer sharing for the clicked Markdown file",async()=>{
   const s=setup("text"),{file}=sharing(s);
+  const other=s.addNote("Other.md","Other","other",null);
+  const target=s.files.get(other.pair.path);
+  s.plugin.state.pairs.push(s.pair);
+  let preview;
+  s.plugin.sharePreview=async f=>{preview=f;};
   for(const event of ["file-menu","editor-menu"]){
-    const labels=[];
-    const menu={addItem(fn){fn({setTitle(v){labels.push(v);return this;},setIcon(){return this;},onClick(){}});}};
-    if(event==="file-menu")s.events[event](menu,file);
-    else s.events[event](menu,null,{file});
-    assert.ok(labels.some(l=>l.includes("复制飞书链接")));
-    assert.ok(labels.some(l=>l.includes("打开飞书文档")));
+    for(const f of [file,target,{extension:"png"},{}]){
+      const labels=[];
+      let click;
+      const menu={addItem(fn){fn({setTitle(v){labels.push(v);return this;},setIcon(){return this;},onClick(cb){click=cb;}});}};
+      if(event==="file-menu")s.events[event](menu,f);
+      else s.events[event](menu,null,{file:f});
+      assert.deepEqual(labels,f.extension==="md"?["分享到飞书"]:[]);
+      if(click){
+        preview=null;
+        await click();
+        assert.equal(preview,f);
+      }
+    }
+  }
+  s.button.onclick();
+  for(const label of ["立即同步","同步前对比","备份与恢复","解除绑定","打开","复制链接","Markdown","权限"]){
+    assert.ok(s.nodes.some(n=>n.tag==="button" && n.text===label),label);
   }
   assert.equal(s.authCalls,undefined);
 });

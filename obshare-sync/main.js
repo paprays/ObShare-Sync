@@ -549,19 +549,8 @@ class ObShareSync extends Plugin {
     for (const [id,name,icon,fn] of actions) this.addCommand({id,name,icon,callback:active(fn)});
     const menu = (menu,file) => {
       if (file?.extension !== "md") return;
-      const pair = this.state.pairs.find(p=>p.path===file.path);
-      const hasLinks = this.docs(file).length > 0;
-      const add = (label,icon,fn) => menu.addItem(i=>i.setTitle(label).setIcon(icon).onClick(()=>{
-        Promise.resolve().then(()=>fn(file)).catch(e=>notice(safeReason(e),"circle-alert"));
-      }));
-      for (const [id,name,icon,fn] of actions) {
-        if (id === "compare" && !pair) continue;
-        if (["copy","open","markdown"].includes(id) && !hasLinks) continue;
-        add("飞书 · "+name,icon,fn);
-      }
-      add(pair ? "立即双向同步" : "绑定飞书文档",pair ? "refresh-cw" : "link-2",
-        () => pair ? this.run([pair]) : new BindModal(this,file).open());
-      if (pair) add("解除飞书绑定","unlink",()=>this.confirmDetach(pair));
+      menu.addItem(item=>item.setTitle("分享到飞书").setIcon("share-2").onClick(()=>
+        this.sharePreview(file).catch(e=>notice(safeReason(e),"circle-alert"))));
     };
     if (this.app.workspace.on) {
       this.registerEvent(this.app.workspace.on("file-menu",menu));

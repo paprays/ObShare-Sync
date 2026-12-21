@@ -1,4 +1,4 @@
-# ObShare Sync 0.2.0
+# ObShare Sync 0.2.1
 
 在 Obsidian 桌面版中查找飞书分享链接、发布富文档，或按笔记双向同步 Markdown。应用认证和文档块请求改自 [ObShare 1.2.1](https://github.com/xigua222/ObShare)。两个插件可以同时启用。
 
@@ -12,7 +12,7 @@
 
 需要 Obsidian 桌面版 1.11.4 或更高版本。用 BRAT 添加 `paprays/ObShare-Sync`，选择 Latest；也可以从 [正式版](https://github.com/paprays/ObShare-Sync/releases/latest) 下载 `main.js`、`manifest.json`、`styles.css`，放入库的 `.obsidian/plugins/obshare-sync/`，重启后启用。无需编译。
 
-- **当前笔记**：点击状态栏看详情。文件和编辑器右键菜单也有飞书操作。命令面板搜索「ObShare Sync」，可在 Obsidian 快捷键设置中分配按键。
+- **当前笔记**：右键点击 Markdown 文件或编辑器，选择「分享到飞书」打开预览。点击右下角「飞书」可查看历史、复制链接、管理权限和同步。命令面板搜索「ObShare Sync」，可在 Obsidian 快捷键设置中分配按键。
 - **全部文档**：点击左侧云朵图标。按标题或路径搜索，按状态筛选，按时间、标题或状态排序。批量同步只处理当前列表中勾选的可同步笔记，确认前会列出路径。冲突项单独处理。
 - **原版历史**：启用原版 ObShare 后读取其本地记录，不改写原版配置。未关联的旧记录按文件名匹配；同名笔记需核对版本，可用「确认关联」指定路径。找不到原路径时，在管理页的「待确认」中关联到当前笔记。关联历史不会启用同步。
 - **状态提示**：「分享后有修改」比较文件修改时间与分享时间，不能证明正文有差异。「已同步」只表示上次检查时一致。状态栏不发网络请求，不在文件列表上添加标记。
@@ -51,6 +51,6 @@ node --check obshare-sync/main.js
 node --test --experimental-test-coverage --test-coverage-include='**/obshare-sync/main.js' sync.test.cjs
 ```
 
-离线测试使用模拟笔记库和接口，不读取个人配置或调用飞书。0.2.0 验证了本地逻辑和桌面界面，未在飞书实测新版上传、权限变更或同步写入。[测试报告](TEST-REPORT.md) 列出了历史版本实测范围。不要把真实接口测试脚本当成日常检查命令。
+离线测试使用模拟笔记库和接口，不读取个人配置或调用飞书。0.2.1 的右键菜单和分享预览在 Obsidian 桌面端验证。0.2.0 的真实飞书测试范围见[测试报告](TEST-REPORT.md)。不要把真实接口测试脚本当成日常检查命令。
 
 飞书接口：[读取文档块](https://open.feishu.cn/document/server-docs/docs/docs/docx-v1/document/list) · [创建块](https://open.feishu.cn/document/server-docs/docs/docs/docx-v1/document-block/create) · [更新块](https://open.feishu.cn/document/server-docs/docs/docs/docx-v1/document-block/batch_update) · [获取权限](https://open.feishu.cn/document/server-docs/docs/permission/permission-public/get-2) · [更新权限](https://open.feishu.cn/document/server-docs/docs/permission/permission-public/patch-2)。

@@ -1,7 +1,7 @@
 {
   "id": "obshare-sync",
   "name": "ObShare Sync",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "minAppVersion": "1.11.4",
   "description": "查找飞书分享历史、预览富文档分享，按笔记绑定 Markdown 双向同步。",
   "author": "ObShare (xigua) / 本地同步版",
